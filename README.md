@@ -67,6 +67,8 @@ CI and deploy workflows set the class through the reusable [`notify.yml`](.githu
 
 Native GitHub webhook events are classified automatically, no `signal_class` needed: `dependabot_alert`, `secret_scanning_alert`, and Dependabot pull requests route to `deps_security`; global `security_advisory` events route to `security_advisory`; opened/reopened issues and `review_requested` pull requests route to `reviews`. Everything else stays on the default channel.
 
+An open Dependabot alert is amber on `deps_security` and is not mirrored to `alerts`. The blackbox recorder seals an incident only from a failure-level event, so a package warning stays a review-queue row and does not seal one. A fixed, dismissed, or auto-dismissed Dependabot alert stays green. Secret scanning alerts, and high or critical security advisories, stay red and still page.
+
 To feed them, add a webhook on each repository (Settings, Webhooks, Add webhook):
 
 - Payload URL: `https://api.atlas-systems.uk/notify`

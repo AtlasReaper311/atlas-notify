@@ -1040,13 +1040,17 @@ function formatGitHubEvent(eventName, payload) {
       a?.security_advisory?.severity ??
       "unknown";
     const resolved = ["fixed", "dismissed", "auto_dismissed"].includes(action);
+    // An open package alert is a review-queue warning, not an estate failure.
+    // Failure colour is what mirrors an event onto the alerts channel and what
+    // atlas-blackbox seals. Resolved alerts stay green. Secret scanning and
+    // high or critical security advisories stay red on their own paths.
     return {
       title: truncate(
         `Dependabot alert ${action}: ${payload?.repository?.full_name ?? ""}`,
         LIMITS.title,
       ),
       description: truncate(a?.security_advisory?.summary ?? "", LIMITS.description),
-      color: resolved ? COLOURS.success : COLOURS.failure,
+      color: resolved ? COLOURS.success : COLOURS.warning,
       fields: compactFields([
         { name: "Package", value: pkg, inline: true },
         { name: "Severity", value: sev, inline: true },
