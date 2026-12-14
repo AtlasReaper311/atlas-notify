@@ -755,6 +755,111 @@ describe("GitHub event routing (v1.3.0)", () => {
     );
     expect(res.status).toBe(200);
     expect(captured.embeds[0].title).toContain("Dependabot alert created");
+    expect(captured.embeds[0].color).toBe(0xf5a623);
+  });
+
+  it("keeps an open dependabot alert off the alerts channel and the failure log", async () => {
+    const { env } = makeLogEnv();
+    env.DEPS_SECURITY_WEBHOOK_URL = GH_ENV.DEPS_SECURITY_WEBHOOK_URL;
+    env.ALERTS_WEBHOOK_URL = "https://discord.com/api/webhooks/alerts-id/alerts-token";
+    const waitCtx = makeWaitCtx();
+    let captured = null;
+    mockDiscordSuccess("/api/webhooks/deps-id/deps-token", (b) => {
+      captured = b;
+    });
+    const res = await worker.fetch(
+      await ghRequest("dependabot_alert", {
+        action: "created",
+        alert: {
+          dependency: { package: { name: "lodash" } },
+          security_vulnerability: { severity: "critical" },
+          security_advisory: { summary: "Prototype pollution" },
+          html_url: "https://github.com/x/y/security/dependabot/1",
+        },
+        repository: { full_name: "AtlasReaper311/atlas-api-index" },
+      }),
+      env,
+      waitCtx.ctx,
+    );
+    expect(res.status).toBe(200);
+    await waitCtx.wait();
+    expect(captured.embeds[0].title).toBe(
+      "Dependabot alert created: AtlasReaper311/atlas-api-index",
+    );
+    expect(captured.embeds[0].color).toBe(0xf5a623);
+    const recent = await worker.fetch(
+      new Request("https://api.atlas-systems.uk/notify/recent?limit=5"),
+      env,
+      waitCtx.ctx,
+    );
+    const body = await recent.json();
+    expect(body.events[0]).toMatchObject({
+      level: "warning",
+      signal_class: "deps_security",
+      event: "github:dependabot_alert",
+    });
+  });
+
+  it("keeps a resolved dependabot alert green and off the alerts channel", async () => {
+    const { env } = makeLogEnv();
+    env.DEPS_SECURITY_WEBHOOK_URL = GH_ENV.DEPS_SECURITY_WEBHOOK_URL;
+    env.ALERTS_WEBHOOK_URL = "https://discord.com/api/webhooks/alerts-id/alerts-token";
+    const waitCtx = makeWaitCtx();
+    let captured = null;
+    mockDiscordSuccess("/api/webhooks/deps-id/deps-token", (b) => {
+      captured = b;
+    });
+    const res = await worker.fetch(
+      await ghRequest("dependabot_alert", {
+        action: "fixed",
+        alert: {
+          dependency: { package: { name: "lodash" } },
+          security_vulnerability: { severity: "high" },
+          security_advisory: { summary: "Prototype pollution" },
+        },
+        repository: { full_name: "AtlasReaper311/atlas-api-index" },
+      }),
+      env,
+      waitCtx.ctx,
+    );
+    expect(res.status).toBe(200);
+    await waitCtx.wait();
+    expect(captured.embeds[0].color).toBe(0x4ade80);
+    const recent = await worker.fetch(
+      new Request("https://api.atlas-systems.uk/notify/recent?limit=5"),
+      env,
+      waitCtx.ctx,
+    );
+    expect((await recent.json()).events[0].level).toBe("success");
+  });
+
+  it("still mirrors an unresolved secret scanning alert to the alerts channel", async () => {
+    const waitCtx = makeWaitCtx();
+    const env = {
+      ...GH_ENV,
+      ALERTS_WEBHOOK_URL: "https://discord.com/api/webhooks/alerts-id/alerts-token",
+    };
+    let captured = null;
+    mockDiscordSuccess("/api/webhooks/deps-id/deps-token", (b) => {
+      captured = b;
+    });
+    mockDiscordSuccess("/api/webhooks/alerts-id/alerts-token");
+    const res = await worker.fetch(
+      await ghRequest("secret_scanning_alert", {
+        action: "created",
+        alert: {
+          secret_type: "atlas_notify_token",
+          html_url: "https://github.com/x/y/security/secret-scanning/1",
+        },
+        repository: { full_name: "AtlasReaper311/atlas-notify" },
+      }),
+      env,
+      waitCtx.ctx,
+    );
+    expect(res.status).toBe(200);
+    await waitCtx.wait();
+    expect(captured.embeds[0].title).toContain("Secret scanning created");
+    expect(captured.embeds[0].color).toBe(0xe24b4a);
   });
 
   it("renders a security_advisory with useful fields and mirrors high severity", async () => {
