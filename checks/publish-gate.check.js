@@ -13,12 +13,17 @@ const source = readFileSync(
   "utf8",
 );
 
+const PUBLISH_GATE_REF = "d1b1b308301c1413788a201bbcc128e117495f8d";
+const OLD_PUBLISH_GATE_REF = "c129326d68fcec0481eb475c4b101d6a3ffe7eb7";
+
 const CONDITIONS = {
   "github.event_name == 'workflow_dispatch' || github.ref_name != 'main'": (event, ref) =>
     event === "workflow_dispatch" || ref !== "main",
   "github.event_name == 'workflow_dispatch'": (event) => event === "workflow_dispatch",
   "github.event_name == 'workflow_dispatch' && github.ref_name == 'main'": (event, ref) =>
     event === "workflow_dispatch" && ref === "main",
+  "needs.checks-passed.result == 'success' && github.event_name == 'workflow_dispatch'": (event) =>
+    event === "workflow_dispatch",
 };
 
 function starts(text, event, ref) {
@@ -64,9 +69,67 @@ function usesPublishGate(text) {
   );
 }
 
+function explicitPublishAllowed(text) {
+  const jobsAt = text.indexOf("\njobs:\n");
+  if (jobsAt < 0) return false;
+  const trigger = text.slice(0, jobsAt);
+  if (!/^ {2}workflow_dispatch:/m.test(trigger)) return false;
+  // The 30 minute wait is for the explicit publish step only.
+  if (/^ {2}push:/m.test(trigger)) return false;
+  return (
+    starts(text, "workflow_dispatch", "main") &&
+    !starts(text, "push", "main") &&
+    text.includes(PUBLISH_GATE_REF) &&
+    !text.includes(OLD_PUBLISH_GATE_REF) &&
+    text.includes('ATLAS_PUBLISH_WAIT_SECONDS: "1800"') &&
+    text.includes("timeout-minutes: 35") &&
+    text.includes("require_publish_checks.py") &&
+    text.includes("decision != 'publish'") &&
+    text.includes("needs.checks-passed.result == 'success'") &&
+    text.includes(`deploy-worker.yml@${PUBLISH_GATE_REF}`) &&
+    text.includes("caller_event: ${{ github.event_name }}")
+  );
+}
+
 test("a valid production publish is allowed", () => {
   assert.equal(starts(source, "workflow_dispatch", "main"), true);
   assert.equal(usesPublishGate(source), true);
+  assert.equal(explicitPublishAllowed(source), true);
+});
+
+test("an invalid publish is refused", () => {
+  assert.equal(starts(source, "push", "main"), false);
+  assert.equal(
+    explicitPublishAllowed(source.replaceAll(PUBLISH_GATE_REF, OLD_PUBLISH_GATE_REF)),
+    false,
+  );
+  assert.equal(
+    explicitPublishAllowed(
+      source.replace(`deploy-worker.yml@${PUBLISH_GATE_REF}`, `deploy-worker.yml@${OLD_PUBLISH_GATE_REF}`),
+    ),
+    false,
+  );
+  assert.equal(
+    explicitPublishAllowed(source.replace('ATLAS_PUBLISH_WAIT_SECONDS: "1800"\n', "")),
+    false,
+  );
+  assert.equal(
+    explicitPublishAllowed(source.replace("timeout-minutes: 35", "timeout-minutes: 10")),
+    false,
+  );
+  assert.equal(
+    explicitPublishAllowed(source.replace("decision != 'publish'", "decision == 'refuse'")),
+    false,
+  );
+  assert.equal(
+    explicitPublishAllowed(source.replace("      caller_event: ${{ github.event_name }}\n", "")),
+    false,
+  );
+  const pushAndDispatch = source.replace(
+    "on:\n  workflow_dispatch:\n",
+    "on:\n  push:\n    branches: [main]\n  workflow_dispatch:\n",
+  );
+  assert.equal(explicitPublishAllowed(pushAndDispatch), false);
 });
 
 test("a push to main is refused", () => {
