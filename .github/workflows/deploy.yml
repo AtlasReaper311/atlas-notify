@@ -1,7 +1,10 @@
 name: Deploy
 
 # A push or merge to main runs CI and does not start this workflow.
-# Production publish is this explicit step. A green CI run is not a publish.
+# Production publish is this explicit step. When that commit's required
+# CI is still running, the check gate waits up to 30 minutes, then reads
+# the completed checks. It does not re-run CI. A failed, skipped, missing,
+# unreadable GitHub result, or a wait that expires, still does not publish.
 
 on:
   workflow_dispatch:
@@ -17,11 +20,46 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  checks-passed:
+    name: Require successful main checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      decision: ${{ steps.decide.outputs.decision }}
+    steps:
+      - name: Check out publish gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1, Node 24
+        with:
+          repository: AtlasReaper311/atlas-infra
+          ref: d1b1b308301c1413788a201bbcc128e117495f8d # atlas-infra production publish gate; waits for in-progress CI
+          path: .atlas-publish-gate
+          persist-credentials: false
+
+      - name: Decide whether production can publish
+        id: decide
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ATLAS_PUBLISH_WAIT_SECONDS: "1800"
+          ATLAS_PUBLISH_POLL_SECONDS: "15"
+        run: python3 .atlas-publish-gate/scripts/require_publish_checks.py
+
+      - name: Block a publish whose checks have not passed
+        if: ${{ steps.decide.outputs.decision != 'publish' }}
+        env:
+          DETAIL: ${{ steps.decide.outputs.detail }}
+        run: |
+          set -euo pipefail
+          echo "::error::${DETAIL}"
+          echo "Production was not published."
+          exit 1
+
   deploy:
-    if: ${{ github.event_name == 'workflow_dispatch' }}
-    uses: AtlasReaper311/atlas-infra/.github/workflows/deploy-worker.yml@c129326d68fcec0481eb475c4b101d6a3ffe7eb7 # atlas-infra production publish gate
+    needs: [checks-passed]
+    if: ${{ needs.checks-passed.result == 'success' && github.event_name == 'workflow_dispatch' }}
+    uses: AtlasReaper311/atlas-infra/.github/workflows/deploy-worker.yml@d1b1b308301c1413788a201bbcc128e117495f8d # atlas-infra worker deploy
     with:
       worker_name: atlas-notify
+      caller_event: ${{ github.event_name }}
       run_lint: true
       run_tests: false
       require_meta: true
