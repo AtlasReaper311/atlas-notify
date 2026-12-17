@@ -41,7 +41,13 @@ export function classifyAttention({ level, signalClass, payload, title } = {}) {
   // Silence from a machine is not a failure. Callers say so explicitly.
   if (payload?.machine_silent === true) return "machine_silent";
 
-  if (SECURITY_CLASSES.has(signalClass)) return "security";
+  // GitHub's security_advisory webhook also fires for every reviewed advisory
+  // in the global database (Argo CD, Linux packages, and so on). Those have
+  // no repository and say nothing about this estate. Only an advisory that
+  // names one of our repositories counts as a security signal.
+  if (SECURITY_CLASSES.has(signalClass)) {
+    return payload?.repository?.full_name ? "security" : "informational";
+  }
 
   // Dependency traffic stays informational unless it is explicitly security.
   if (signalClass === "deps_security") {
