@@ -902,6 +902,35 @@ describe("GitHub event routing (v1.3.0)", () => {
     );
   });
 
+  it("keeps a global high severity advisory neutral and out of the alerts channel", async () => {
+    const waitCtx = makeWaitCtx();
+    const env = {
+      ...GH_ENV,
+      ALERTS_WEBHOOK_URL: "https://discord.com/api/webhooks/alerts-id/alerts-token",
+    };
+    let captured = null;
+    // Only the advisories channel is mocked. A mirror to alerts would be an
+    // unmocked fetch and fail the test.
+    mockDiscordSuccess("/api/webhooks/security-id/security-token", (b) => {
+      captured = b;
+    });
+    const res = await worker.fetch(
+      await ghRequest("security_advisory", {
+        action: "updated",
+        security_advisory: {
+          ghsa_id: "GHSA-87p9-x75h-p4j2",
+          severity: "critical",
+          summary: "Unauthenticated access to sensitive settings in a tool we do not use",
+        },
+      }),
+      env,
+      waitCtx.ctx,
+    );
+    expect(res.status).toBe(200);
+    await waitCtx.wait();
+    expect(captured.embeds[0].color).toBe(0xaaa9a0);
+  });
+
   it("dedupes identical security_advisory deliveries", async () => {
     const { env } = makeLogEnv();
     env.SECURITY_ADVISORIES_WEBHOOK_URL = GH_ENV.SECURITY_ADVISORIES_WEBHOOK_URL;

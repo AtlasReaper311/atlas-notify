@@ -1168,6 +1168,10 @@ function formatGitHubEvent(eventName, payload) {
       "GitHub security advisory";
     const severity = advisory?.severity ?? "unknown";
     const withdrawn = ["withdrawn", "unpublished"].includes(action);
+    // A global advisory with no repository is not about this estate. It
+    // stays in its channel in the neutral colour so it is neither mirrored to
+    // alerts nor sealed as a failure.
+    const global = !repo;
     return {
       title: truncate(
         `Security advisory ${action}: ${repo ?? advisory?.ghsa_id ?? "GitHub"}`,
@@ -1176,7 +1180,9 @@ function formatGitHubEvent(eventName, payload) {
       description: truncate(title, LIMITS.description),
       color: withdrawn
         ? COLOURS.success
-        : ["critical", "high"].includes(String(severity).toLowerCase())
+        : global
+          ? COLOURS.info
+          : ["critical", "high"].includes(String(severity).toLowerCase())
           ? COLOURS.failure
           : ["medium", "moderate", "low"].includes(String(severity).toLowerCase())
             ? COLOURS.warning

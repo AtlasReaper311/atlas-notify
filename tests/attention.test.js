@@ -43,10 +43,22 @@ describe("classifyAttention", () => {
     ).toBe("machine_silent");
   });
 
-  it("classifies security advisories as security", () => {
+  it("classifies an advisory that names one of our repositories as security", () => {
     expect(
-      classifyAttention({ level: "warning", signalClass: "security_advisory" }),
+      classifyAttention({
+        level: "warning",
+        signalClass: "security_advisory",
+        payload: { repository: { full_name: "AtlasReaper311/example" } },
+      }),
     ).toBe("security");
+  });
+
+  it("keeps a global advisory with no repository informational, whatever its level", () => {
+    for (const level of ["failure", "warning", "info"]) {
+      expect(
+        classifyAttention({ level, signalClass: "security_advisory", payload: { action: "updated" } }),
+      ).toBe("informational");
+    }
   });
 
   it("keeps Dependabot traffic informational unless marked security", () => {
