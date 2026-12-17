@@ -26,7 +26,7 @@
 
 import { handleMeta } from "./_meta.js";
 import { ATTENTION_CLASSES, classifyAttention } from "./attention.js";
-import { forwardAttention, forwardEstateAlert } from "./estate-sms.js";
+import { forwardAttention, forwardEstateAlert, isTextWorthy } from "./estate-sms.js";
 import {
   DRAWER_STATES,
   applyReport,
@@ -495,20 +495,26 @@ export default {
     // Arc IV: needs_you and security events also go to the Ramone text
     // route. Best-effort, after Discord has the event, and a no-op unless
     // both secrets are set.
-    defer(
-      ctx,
-      forwardEstateAlert(env, {
-        attention: forwardAttention({
-          level: colourToLevel(embed?.color),
-          signalClass,
-          payload,
-          title: embed?.title || "",
-        }),
+    {
+      const forwardInput = {
+        level: colourToLevel(embed?.color),
+        signalClass,
+        payload,
         title: embed?.title || "",
-        message: stripCodeFences(embed?.description || ""),
-        repo: payload?.repo ?? payload?.repository?.full_name ?? "",
-      }),
-    );
+      };
+      const forwardAtt = forwardAttention(forwardInput);
+      defer(
+        ctx,
+        forwardEstateAlert(env, {
+          attention: forwardAtt,
+          urgent: isTextWorthy({ ...forwardInput, attention: forwardAtt, eventName: githubEventName }),
+          drill: payload?.practice === true && payload?.delivery_test === true,
+          title: embed?.title || "",
+          message: stripCodeFences(embed?.description || ""),
+          repo: payload?.repo ?? payload?.repository?.full_name ?? "",
+        }),
+      );
+    }
 
     return json(
       200,

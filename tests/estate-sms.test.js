@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import worker from "../src/router.js";
-import { forwardEstateAlert, signEstateBody } from "../src/estate-sms.js";
+import { DAILY_TEXT_CAP, forwardEstateAlert, isTextWorthy, signEstateBody } from "../src/estate-sms.js";
 
 const TOKEN = "test-notify-token-do-not-use-in-prod";
 const HOOK = "https://ramone-alerts.example.test/webhooks/estate_sms";
@@ -62,7 +62,7 @@ const hermes = () => calls.filter((c) => c.url === HOOK);
 
 describe("estate text forward", () => {
   it("forwards a failure with a verifiable signature and the agreed body", async () => {
-    const res = await post({ level: "failure", title: "Deploy failed", message: "x".repeat(400), repo: "atlas-systems" });
+    const res = await post({ level: "failure", signal_class: "infra_health", title: "Infra health: sentinel silent", message: "x".repeat(400), repo: "atlas-systems" });
     expect(res.status).toBe(200);
     expect(hermes()).toHaveLength(1);
     const call = hermes()[0];
@@ -112,9 +112,9 @@ describe("estate text forward", () => {
   it("a rejecting or unreachable route never fails the request", async () => {
     hermesStatus = 400;
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-    const res = await post({ level: "failure", title: "t", message: "m" });
+    const res = await post({ level: "failure", signal_class: "infra_health", title: "t", message: "m" });
     expect(res.status).toBe(200);
-    expect(await forwardEstateAlert({ ...ENV, ESTATE_ALERT_WEBHOOK_URL: "not a url" }, { attention: "needs_you", title: "t" })).toBe(false);
+    expect(await forwardEstateAlert({ ...ENV, ESTATE_ALERT_WEBHOOK_URL: "not a url" }, { attention: "needs_you", urgent: true, title: "t" })).toBe(false);
     expect(JSON.stringify(errorLog.mock.calls)).not.toContain(SECRET);
     errorLog.mockRestore();
   });
@@ -127,7 +127,7 @@ describe("estate text forward", () => {
         env: { ...ENV, NOTIFY_LOG: { get: async (k) => store.get(k) ?? null, put: async (k, v) => store.set(k, v), list: async () => ({ keys: [] }) } },
       };
     }
-    const alert = { attention: "needs_you", title: "t", message: "m", repo: "r" };
+    const alert = { attention: "needs_you", urgent: true, title: "t", message: "m", repo: "r" };
     const entries = (store) => [...store.entries()].filter(([k]) => k.startsWith("drawer:v1:")).map(([, v]) => JSON.parse(v));
 
     it("retries a 5xx once and records nothing when the retry succeeds", async () => {
@@ -167,6 +167,44 @@ describe("estate text forward", () => {
       expect(n).toBe(1);
       expect(entries(store)).toHaveLength(1);
       errorLog.mockRestore();
+    });
+  });
+
+  describe("what is worth a text", () => {
+    const urgent = (o) => isTextWorthy({ attention: "needs_you", level: "failure", ...o });
+
+    it("texts infra, alerts, backups, quota and the Ramone witness failures", () => {
+      for (const signalClass of ["infra_health", "alerts", "vault_backups", "quota_cost"]) {
+        expect(urgent({ signalClass })).toBe(true);
+      }
+      expect(urgent({ payload: { fields: { service: "ramone-uptime-witness" } } })).toBe(true);
+    });
+
+    it("does not text CI, deploy, PR, review or Dependabot failures", () => {
+      for (const signalClass of ["cicd", "site_deploy", "api_deploy", "reviews", "deps_security", "reliability", "gardener", null]) {
+        expect(urgent({ signalClass })).toBe(false);
+      }
+    });
+
+    it("texts secret scanning and high advisories on our repos, not medium ones", () => {
+      const sec = (o) => isTextWorthy({ attention: "security", level: "warning", ...o });
+      expect(sec({ eventName: "secret_scanning_alert" })).toBe(true);
+      expect(sec({ eventName: "security_advisory", payload: { security_advisory: { severity: "critical" } } })).toBe(true);
+      expect(sec({ eventName: "security_advisory", payload: { security_advisory: { severity: "moderate" } } })).toBe(false);
+    });
+
+    it("sends one text per alert per window and stops at the daily cap", async () => {
+      const store = new Map();
+      const env = { ...ENV, NOTIFY_LOG: { get: async (k) => store.get(k) ?? null, put: async (k, v) => store.set(k, v) } };
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: "delivered" })));
+      const a = (title) => ({ attention: "needs_you", urgent: true, title, message: "m", repo: "r" });
+      expect(await forwardEstateAlert(env, a("same"))).toBe(true);
+      expect(await forwardEstateAlert(env, a("same"))).toBe(false);
+      let sent = 1;
+      for (let i = 0; i < DAILY_TEXT_CAP + 3; i += 1) {
+        if (await forwardEstateAlert(env, a(`distinct ${i}`))) sent += 1;
+      }
+      expect(sent).toBe(DAILY_TEXT_CAP);
     });
   });
 });
