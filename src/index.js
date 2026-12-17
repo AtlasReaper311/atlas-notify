@@ -420,6 +420,7 @@ export default {
       reliability: "RELIABILITY_WEBHOOK_URL",
       gardener: "GARDENER_WEBHOOK_URL",
       vault_backups: "VAULT_BACKUPS_WEBHOOK_URL",
+      digest: "DIGEST_WEBHOOK_URL",
     };
     const classSecretName = CLASS_WEBHOOK_SECRETS[signalClass];
     const webhookUrl =
