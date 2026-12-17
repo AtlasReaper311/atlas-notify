@@ -90,6 +90,22 @@ Each recorded event carries an `attention` class that says whether it needs a pe
 
 A caller can set `"attention"` to one of these values to override the derived class. Events stored before this field existed have no class and never match the filter.
 
+## Drawer and status
+
+The drawer holds failed deploys, failed PRs and missed posts until they are fixed. Reporters and sorters write with the same bearer token as `POST /notify`.
+
+| Request | Purpose |
+|---|---|
+| `POST /notify/drawer` with `{kind, repo, ref, summary, cause_class?}` | Report a failure. `kind` is deploy, pr, post or other. A repeat of the same failure counts as another occurrence, and a fixed entry reopens. |
+| `POST /notify/drawer` with `{action: "transition", id, state, note?}` | Move an entry: open, retrying, needs_you or fixed. Three retries end in needs_you. Fixed entries expire after 14 days. |
+| `GET /notify/drawer?state=open` | List entries with counts. |
+| `POST /notify/heartbeat` with `{source}` | Record that a checker looked. |
+| `GET /notify/status` | `all_good`, `something_wrong` or `unknown`. Send `Accept: text/html` for a plain page. |
+
+Status rules: anything unresolved in the drawer, or a needs_you or security event in the last 24 hours, is `something_wrong`. Otherwise a heartbeat older than 26 hours, or none, is `unknown`, so silence is never shown as health. Practice and machine_silent events never count.
+
+A daily cron at 06:47 UTC runs the check, records the heartbeat and posts one status line to the default Discord channel. It takes effect only when this Worker is deployed.
+
 ## Prerequisites
 
 - Node 22+ and `npx` (wrangler runs through it, no global install; the test toolchain specifically requires 22+)

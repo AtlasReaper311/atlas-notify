@@ -35,3 +35,9 @@ id = "bcf2b463496f4f4fbb886ab2d10f225d"
 #   npx wrangler secret put RELIABILITY_WEBHOOK_URL
 #   npx wrangler secret put VAULT_BACKUPS_WEBHOOK_URL
 # For local dev, copy .dev.vars.example to .dev.vars instead.
+
+# Arc IV morning check: looks at the drawer and recent events, records the
+# heartbeat, and posts one status line to the default Discord webhook.
+# Cron triggers are UTC. Takes effect only when this Worker is deployed.
+[triggers]
+crons = ["47 6 * * *"]
