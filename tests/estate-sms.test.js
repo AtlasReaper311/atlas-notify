@@ -87,6 +87,22 @@ describe("estate text forward", () => {
     expect(hermes()).toHaveLength(0);
   });
 
+  it("texts a labelled delivery drill but records it as practice", async () => {
+    const store = new Map();
+    const env = { ...ENV, NOTIFY_LOG: { get: async (k) => store.get(k) ?? null, put: async (k, v) => store.set(k, v) } };
+    await post({ level: "failure", title: "Drill: delivery test", message: "m", practice: true, delivery_test: true }, env);
+    expect(hermes()).toHaveLength(1);
+    expect(JSON.parse(hermes()[0].body).attention).toBe("needs_you");
+    const recorded = JSON.parse([...store.values()][0]);
+    expect(recorded[0].attention).toBe("practice");
+  });
+
+  it("practice or delivery_test alone never texts", async () => {
+    await post({ level: "failure", title: "Drill: x", message: "m", practice: true });
+    await post({ level: "info", title: "Plain", message: "m", delivery_test: true });
+    expect(hermes()).toHaveLength(0);
+  });
+
   it("is a no-op until both secrets are set", async () => {
     await post({ level: "failure", title: "t", message: "m" }, { ...ENV, ATLAS_ESTATE_WEBHOOK_SECRET: undefined });
     await post({ level: "failure", title: "t", message: "m" }, { ...ENV, ESTATE_ALERT_WEBHOOK_URL: undefined });
