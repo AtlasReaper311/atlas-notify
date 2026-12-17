@@ -26,6 +26,22 @@
 
 import { handleMeta } from "./_meta.js";
 import { ATTENTION_CLASSES, classifyAttention } from "./attention.js";
+import {
+  DRAWER_STATES,
+  applyReport,
+  applyTransition,
+  entryId,
+  loadEntries,
+  loadEntry,
+  saveEntry,
+  summarise,
+  validateReport,
+} from "./drawer.js";
+import {
+  HEARTBEAT_KEY,
+  computeStatus,
+  renderStatusHtml,
+} from "./status.js";
 
 // ctx is absent in unit tests (worker.fetch is called with just request+env).
 // Fall back to awaiting inline so behaviour is identical in tests, and
@@ -102,6 +118,10 @@ const META = {
   endpoints: [
     { method: "POST", path: "/notify", description: "Deliver an event into the Discord pipeline; Bearer NOTIFY_TOKEN required" },
     { method: "GET", path: "/notify/recent", description: "Recent events feed with optional ?limit=, ?level= and ?attention= filters" },
+    { method: "GET", path: "/notify/status", description: "Estate status: all_good, something_wrong or unknown" },
+    { method: "GET", path: "/notify/drawer", description: "Drawer of failed deploys, PRs and posts, optional ?state=" },
+    { method: "POST", path: "/notify/drawer", description: "Report or transition a drawer entry; Bearer NOTIFY_TOKEN required" },
+    { method: "POST", path: "/notify/heartbeat", description: "Record a checker heartbeat; Bearer NOTIFY_TOKEN required" },
     { method: "GET", path: "/notify/health", description: "Unauthenticated liveness probe" },
     { method: "GET", path: "/notify/_meta", description: "This document" },
   ],
@@ -109,6 +129,10 @@ const META = {
 };
 
 export default {
+  async scheduled(_event, env, ctx) {
+    defer(ctx, runMorningCheck(env));
+  },
+
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const meta = handleMeta(url, META);
@@ -139,6 +163,22 @@ export default {
     // site origins so other sites can't quietly build on this cache.
     if (request.method === "GET" && url.pathname.endsWith("/notify/recent")) {
       return handleRecent(url, env, corsHeaders(request));
+    }
+
+    // Arc IV: drawer, heartbeat and status. Reads are unauthenticated like
+    // /notify/recent. Writes need the same bearer token as POST /notify.
+    if (url.pathname.endsWith("/notify/status") && request.method === "GET") {
+      return handleStatus(request, env, corsHeaders(request));
+    }
+    if (url.pathname.endsWith("/notify/drawer") && request.method === "GET") {
+      return handleDrawerList(url, env, corsHeaders(request));
+    }
+    if (
+      request.method === "POST" &&
+      (url.pathname.endsWith("/notify/drawer") ||
+        url.pathname.endsWith("/notify/heartbeat"))
+    ) {
+      return handleAuthedWrite(request, url, env, corsHeaders(request));
     }
 
     // API index. Lets a visitor discover every live endpoint under this
@@ -1446,4 +1486,165 @@ function json(status, body, extraHeaders = {}) {
     status,
     headers: { "content-type": "application/json", ...extraHeaders },
   });
+}
+
+
+/* ------------------------------------------------------------------ */
+/* Arc IV: drawer, heartbeat, status                                   */
+/* ------------------------------------------------------------------ */
+
+async function currentStatus(env) {
+  const [entries, events, rawBeat] = await Promise.all([
+    loadEntries(env.NOTIFY_LOG),
+    readRecentWindow(env, RECENT_PAGE_MAX),
+    env.NOTIFY_LOG.get(HEARTBEAT_KEY),
+  ]);
+  let heartbeat;
+  try {
+    heartbeat = rawBeat ? JSON.parse(rawBeat) : null;
+  } catch {
+    heartbeat = null;
+  }
+  return computeStatus({ now: new Date(), heartbeat, entries, events });
+}
+
+async function handleStatus(request, env, cors) {
+  if (!env.NOTIFY_LOG) {
+    // Not being able to look is "unknown", never a quiet green.
+    return json(
+      503,
+      { ok: false, state: "unknown", error: "NOTIFY_LOG KV not bound" },
+      cors,
+    );
+  }
+  let status;
+  try {
+    status = await currentStatus(env);
+  } catch {
+    return json(
+      503,
+      { ok: false, state: "unknown", error: "status could not be computed" },
+      cors,
+    );
+  }
+  const headers = { ...cors, "Cache-Control": "no-store" };
+  if ((request.headers.get("accept") || "").includes("text/html")) {
+    return new Response(renderStatusHtml(status), {
+      status: 200,
+      headers: { ...headers, "content-type": "text/html; charset=utf-8" },
+    });
+  }
+  return json(200, { ok: true, ...status }, headers);
+}
+
+async function handleDrawerList(url, env, cors) {
+  if (!env.NOTIFY_LOG) {
+    return json(503, { ok: false, error: "NOTIFY_LOG KV not bound" }, cors);
+  }
+  const wanted = url.searchParams.getAll("state").filter((s) => DRAWER_STATES.includes(s));
+  const entries = await loadEntries(env.NOTIFY_LOG);
+  const shown = wanted.length ? entries.filter((e) => wanted.includes(e.state)) : entries;
+  return json(
+    200,
+    { ok: true, generatedAt: new Date().toISOString(), ...summarise(entries), entries: shown },
+    { ...cors, "Cache-Control": "no-store" },
+  );
+}
+
+async function handleAuthedWrite(request, url, env, cors) {
+  if (!env.NOTIFY_TOKEN) {
+    return json(500, { ok: false, error: "NOTIFY_TOKEN secret is not set" }, cors);
+  }
+  if (!env.NOTIFY_LOG) {
+    return json(503, { ok: false, error: "NOTIFY_LOG KV not bound" }, cors);
+  }
+  const rawBody = await request.text();
+  if (rawBody.length > MAX_BODY_BYTES) {
+    return json(413, { ok: false, error: "payload too large" }, cors);
+  }
+  const auth = await authenticate(request, rawBody, env.NOTIFY_TOKEN);
+  // GitHub and Cloudflare webhooks are accepted by authenticate() for
+  // /notify. These write endpoints take the Atlas envelope only.
+  if (!auth.ok || auth.dialect !== "envelope") {
+    return json(401, { ok: false, error: auth.reason || "bearer token required" }, cors);
+  }
+  let body;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    return json(400, { ok: false, error: "body is not valid JSON" }, cors);
+  }
+  const nowIso = new Date().toISOString();
+
+  if (url.pathname.endsWith("/notify/heartbeat")) {
+    const source = String(body?.source ?? "").replace(/[^A-Za-z0-9:._/-]/g, "").slice(0, 60);
+    if (!source) return json(400, { ok: false, error: "source is required" }, cors);
+    await env.NOTIFY_LOG.put(HEARTBEAT_KEY, JSON.stringify({ ts: nowIso, source }));
+    return json(200, { ok: true, ts: nowIso, source }, cors);
+  }
+
+  if (body?.action === "transition") {
+    const id = String(body.id ?? "");
+    if (!/^[0-9a-f]{16}$/.test(id)) {
+      return json(400, { ok: false, error: "id must be a 16 character hex id" }, cors);
+    }
+    const entry = await loadEntry(env.NOTIFY_LOG, id);
+    if (!entry) return json(404, { ok: false, error: "no such drawer entry" }, cors);
+    const result = applyTransition(entry, body.state, body.note, nowIso);
+    if (!result.ok) return json(409, { ok: false, error: result.error }, cors);
+    await saveEntry(env.NOTIFY_LOG, result.entry);
+    return json(200, { ok: true, entry: result.entry }, cors);
+  }
+
+  const report = validateReport(body);
+  if (!report.ok) return json(400, { ok: false, error: report.error }, cors);
+  const { kind, repo, ref } = report.value;
+  const id = await entryId(kind, repo, ref);
+  const existing = await loadEntry(env.NOTIFY_LOG, id);
+  const entry = applyReport(existing, id, report.value, nowIso);
+  await saveEntry(env.NOTIFY_LOG, entry);
+  return json(existing ? 200 : 201, { ok: true, entry }, cors);
+}
+
+// Runs from the cron trigger. Looks at the estate, records the heartbeat,
+// and posts one morning line. The heartbeat is written after the look, so a
+// stale heartbeat means the checker itself stopped.
+async function runMorningCheck(env) {
+  if (!env.NOTIFY_LOG) return;
+  let status;
+  try {
+    status = await currentStatus(env);
+    await env.NOTIFY_LOG.put(
+      HEARTBEAT_KEY,
+      JSON.stringify({ ts: new Date().toISOString(), source: "atlas-notify:scheduled" }),
+    );
+  } catch {
+    console.error("[atlas-notify] morning check failed");
+    return;
+  }
+  if (!env.DISCORD_WEBHOOK_URL) return;
+  const colour = {
+    all_good: COLOURS.success,
+    something_wrong: COLOURS.failure,
+    unknown: COLOURS.warning,
+  }[status.state];
+  const embed = {
+    title: `Estate: ${status.label}`,
+    description: truncate(
+      status.reasons.length ? status.reasons.join("\n") : "Nothing unresolved.",
+      LIMITS.description,
+    ),
+    color: colour,
+    footer: FOOTER,
+    timestamp: status.checked_at,
+  };
+  try {
+    await fetch(env.DISCORD_WEBHOOK_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ embeds: [embed] }),
+    });
+  } catch {
+    console.error("[atlas-notify] morning post failed");
+  }
 }
