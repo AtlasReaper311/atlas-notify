@@ -1133,3 +1133,43 @@ describe("reliability signal class (v1.2.0)", () => {
     await waitCtx.wait();
   });
 });
+
+describe("digest signal class", () => {
+  const DIGEST_ENV = {
+    ...TEST_ENV,
+    DIGEST_WEBHOOK_URL: "https://discord.com/api/webhooks/digest-id/digest-token",
+  };
+
+  function digestEnvelope() {
+    return new Request("https://api.atlas-systems.uk/notify", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${TEST_TOKEN}`,
+      },
+      body: JSON.stringify({
+        source: "alert",
+        signal_class: "digest",
+        level: "info",
+        title: "Morning digest (fallback) · 16 Dec",
+        message: "Core was off. 8 events yesterday.",
+      }),
+    });
+  }
+
+  it("routes to the dedicated digest webhook", async () => {
+    let captured = null;
+    mockDiscordSuccess("/api/webhooks/digest-id/digest-token", (body) => {
+      captured = body;
+    });
+    const res = await worker.fetch(digestEnvelope(), DIGEST_ENV, ctx);
+    expect(res.status).toBe(200);
+    expect(captured.embeds[0].title).toBe("Morning digest (fallback) · 16 Dec");
+  });
+
+  it("degrades to the default webhook when the class secret is unset", async () => {
+    mockDiscordSuccess();
+    const res = await worker.fetch(digestEnvelope(), TEST_ENV, ctx);
+    expect(res.status).toBe(200);
+  });
+});
