@@ -24,7 +24,7 @@ beforeEach(() => {
       const request = new Request(input, init);
       const body = await request.text();
       calls.push({ url: request.url, headers: request.headers, body });
-      if (request.url.startsWith("https://discord.com")) return Response.json({}, { status: 200 });
+      if (new URL(request.url).hostname === "discord.com") return Response.json({}, { status: 200 });
       if (request.url === HOOK) {
         return Response.json({ status: "delivered" }, { status: hermesStatus });
       }
