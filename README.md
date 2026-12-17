@@ -76,6 +76,20 @@ To feed them, add a webhook on each repository (Settings, Webhooks, Add webhook)
 - Secret: the same value as `NOTIFY_TOKEN` (the router verifies the `X-Hub-Signature-256` HMAC)
 - Events: select individual events and tick Pushes, Dependabot alerts, Secret scanning alerts, Security advisories, Issues, Pull requests, and Repository vulnerability alerts when GitHub exposes that box
 
+## Attention classes
+
+Each recorded event carries an `attention` class that says whether it needs a person or is only history. The class is stored on the recent-events feed and can be filtered with `GET /notify/recent?attention=needs_you`. It does not change where an event is delivered.
+
+| Class | Meaning |
+|---|---|
+| `needs_you` | A failure that someone must act on. |
+| `security` | A security advisory, or a payload with `"security": true`. |
+| `machine_silent` | Silence from a machine, set by the caller with `"machine_silent": true`. Never a failure. |
+| `practice` | A drill. Set with `"practice": true` or a title containing practice, drill or rehearsal. Always wins over failure. |
+| `informational` | Everything else, including Dependabot traffic. |
+
+A caller can set `"attention"` to one of these values to override the derived class. Events stored before this field existed have no class and never match the filter.
+
 ## Prerequisites
 
 - Node 22+ and `npx` (wrangler runs through it, no global install; the test toolchain specifically requires 22+)

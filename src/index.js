@@ -25,6 +25,7 @@
  */
 
 import { handleMeta } from "./_meta.js";
+import { ATTENTION_CLASSES, classifyAttention } from "./attention.js";
 
 // ctx is absent in unit tests (worker.fetch is called with just request+env).
 // Fall back to awaiting inline so behaviour is identical in tests, and
@@ -91,6 +92,7 @@ const RECENT_PAGE_MAX = 200;
 const GITHUB_SECURITY_ADVISORY_DEDUPE_TTL_SECONDS = 30 * 60;
 
 const VALID_LEVELS = new Set(["success", "info", "warning", "failure"]);
+const VALID_ATTENTION = new Set(ATTENTION_CLASSES);
 
 const META = {
   name: "atlas-notify",
@@ -99,7 +101,7 @@ const META = {
   version: "1.2.0",
   endpoints: [
     { method: "POST", path: "/notify", description: "Deliver an event into the Discord pipeline; Bearer NOTIFY_TOKEN required" },
-    { method: "GET", path: "/notify/recent", description: "Recent events feed with optional ?limit= and ?level= filters" },
+    { method: "GET", path: "/notify/recent", description: "Recent events feed with optional ?limit=, ?level= and ?attention= filters" },
     { method: "GET", path: "/notify/health", description: "Unauthenticated liveness probe" },
     { method: "GET", path: "/notify/_meta", description: "This document" },
   ],
@@ -394,7 +396,7 @@ export default {
       payload?.persist_only === true &&
       webhookUrl === env.DISCORD_WEBHOOK_URL
     ) {
-      defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass));
+      defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload));
       return json(
         200,
         { ok: true, dialect: auth.dialect, event: eventLabel, persisted: true },
@@ -447,7 +449,7 @@ export default {
     // buffer for the Lab Failure log. Best-effort: any KV failure must
     // not propagate to the caller, since the event has already been
     // delivered to Discord and Discord is the source of truth.
-    defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass));
+    defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload));
 
     return json(
       200,
@@ -512,6 +514,10 @@ async function handleRecent(url, env, cors) {
     .getAll("level")
     .filter((l) => VALID_LEVELS.has(l));
   const wantLevels = levelParams.length ? new Set(levelParams) : null;
+  const attentionParams = url.searchParams
+    .getAll("attention")
+    .filter((a) => VALID_ATTENTION.has(a));
+  const wantAttention = attentionParams.length ? new Set(attentionParams) : null;
 
   // Declared without an initial value so the catch branch is the only
   // other place that assigns it, keeps the linter happy and avoids
@@ -523,15 +529,26 @@ async function handleRecent(url, env, cors) {
     events = [];
   }
 
-  const filtered = wantLevels
+  const byLevel = wantLevels
     ? events.filter((e) => wantLevels.has(e.level))
     : events;
+  // Events stored before the attention field existed have none, so they
+  // never match an attention filter instead of being guessed at.
+  const filtered = wantAttention
+    ? byLevel.filter((e) => wantAttention.has(e.attention))
+    : byLevel;
   const sliced = filtered.slice(0, limit);
 
   // Always include the available level set so a frontend can render
   // accurate filter chips without a second round trip.
   const counts = {};
   for (const e of events) counts[e.level] = (counts[e.level] || 0) + 1;
+  const attentionCounts = {};
+  for (const e of events) {
+    if (e.attention) {
+      attentionCounts[e.attention] = (attentionCounts[e.attention] || 0) + 1;
+    }
+  }
 
   return new Response(
     JSON.stringify({
@@ -540,6 +557,7 @@ async function handleRecent(url, env, cors) {
       total: events.length,
       returned: sliced.length,
       levelCounts: counts,
+      attentionCounts,
       events: sliced,
     }),
     {
@@ -573,7 +591,14 @@ function recentDayKey(isoTimestamp) {
   return `${RECENT_DAY_PREFIX}${day.toISOString().slice(0, 10)}`;
 }
 
-async function persistRecent(env, dialect, eventLabel, embed, signalClass) {
+async function persistRecent(
+  env,
+  dialect,
+  eventLabel,
+  embed,
+  signalClass,
+  payload = null,
+) {
   if (!env.NOTIFY_LOG) return;
   try {
     const level = colourToLevel(embed?.color);
@@ -587,6 +612,13 @@ async function persistRecent(env, dialect, eventLabel, embed, signalClass) {
       // router used instead of pattern matching a title. The digest
       // needs exactly this to drop dependency traffic from its window.
       signal_class: signalClass ?? null,
+      // Arc IV: does this event need Atlas, or is it only history.
+      attention: classifyAttention({
+        level,
+        signalClass,
+        payload,
+        title: embed?.title || "",
+      }),
       title: embed?.title || "",
       // Description can be a code-fenced raw body for fallback embeds;
       // trim hard so the ring buffer stays small.
