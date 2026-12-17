@@ -110,12 +110,63 @@ describe("estate text forward", () => {
   });
 
   it("a rejecting or unreachable route never fails the request", async () => {
-    hermesStatus = 500;
+    hermesStatus = 400;
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     const res = await post({ level: "failure", title: "t", message: "m" });
     expect(res.status).toBe(200);
     expect(await forwardEstateAlert({ ...ENV, ESTATE_ALERT_WEBHOOK_URL: "not a url" }, { attention: "needs_you", title: "t" })).toBe(false);
     expect(JSON.stringify(errorLog.mock.calls)).not.toContain(SECRET);
     errorLog.mockRestore();
+  });
+
+  describe("failed forwards", () => {
+    function kvEnv() {
+      const store = new Map();
+      return {
+        store,
+        env: { ...ENV, NOTIFY_LOG: { get: async (k) => store.get(k) ?? null, put: async (k, v) => store.set(k, v), list: async () => ({ keys: [] }) } },
+      };
+    }
+    const alert = { attention: "needs_you", title: "t", message: "m", repo: "r" };
+    const entries = (store) => [...store.entries()].filter(([k]) => k.startsWith("drawer:v1:")).map(([, v]) => JSON.parse(v));
+
+    it("retries a 5xx once and records nothing when the retry succeeds", async () => {
+      const { env, store } = kvEnv();
+      let n = 0;
+      vi.stubGlobal("fetch", vi.fn(async () => (++n === 1 ? new Response("x", { status: 502 }) : Response.json({ status: "delivered" }))));
+      const sleep = vi.fn(async () => {});
+      expect(await forwardEstateAlert(env, alert, Date.now(), sleep)).toBe(true);
+      expect(n).toBe(2);
+      expect(sleep).toHaveBeenCalledOnce();
+      expect(entries(store)).toHaveLength(0);
+    });
+
+    it("records a drawer entry when both attempts fail, then clears it on success", async () => {
+      const { env, store } = kvEnv();
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("x", { status: 503 })));
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await forwardEstateAlert(env, alert, Date.now(), async () => {})).toBe(false);
+      let drawer = entries(store);
+      expect(drawer).toHaveLength(1);
+      expect(drawer[0].state).toBe("open");
+      expect(drawer[0].cause_class).toBe("text_forward_failed");
+
+      vi.stubGlobal("fetch", vi.fn(async () => Response.json({ status: "delivered" })));
+      expect(await forwardEstateAlert(env, alert, Date.now(), async () => {})).toBe(true);
+      drawer = entries(store);
+      expect(drawer[0].state).toBe("fixed");
+      errorLog.mockRestore();
+    });
+
+    it("does not retry a 4xx but still records it", async () => {
+      const { env, store } = kvEnv();
+      let n = 0;
+      vi.stubGlobal("fetch", vi.fn(async () => { n += 1; return new Response("x", { status: 401 }); }));
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+      await forwardEstateAlert(env, alert, Date.now(), async () => {});
+      expect(n).toBe(1);
+      expect(entries(store)).toHaveLength(1);
+      errorLog.mockRestore();
+    });
   });
 });
