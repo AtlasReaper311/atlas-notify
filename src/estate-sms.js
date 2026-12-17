@@ -15,9 +15,32 @@
  * case stays on Discord by design.
  */
 
+import { classifyAttention } from "./attention.js";
+
 export const FORWARD_ATTENTION = Object.freeze(new Set(["needs_you", "security"]));
 export const MESSAGE_MAX = 200;
 export const FORWARD_TIMEOUT_MS = 5000;
+
+/**
+ * Attention class used for the text decision. It is the recorded class,
+ * except for a labelled delivery drill: an authenticated event that sets
+ * both `practice` and `delivery_test` is recorded as practice (so the
+ * status page, drawer and digest ignore it) but is still texted, so the
+ * path from atlas-notify to the phone can be proven without a real
+ * failure. Either flag alone changes nothing.
+ */
+export function forwardAttention(input) {
+  const recorded = classifyAttention(input);
+  const payload = input?.payload;
+  if (
+    recorded === "practice" &&
+    payload?.practice === true &&
+    payload?.delivery_test === true
+  ) {
+    return "needs_you";
+  }
+  return recorded;
+}
 
 function hex(buffer) {
   return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");

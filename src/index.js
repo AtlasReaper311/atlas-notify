@@ -26,7 +26,7 @@
 
 import { handleMeta } from "./_meta.js";
 import { ATTENTION_CLASSES, classifyAttention } from "./attention.js";
-import { forwardEstateAlert } from "./estate-sms.js";
+import { forwardAttention, forwardEstateAlert } from "./estate-sms.js";
 import {
   DRAWER_STATES,
   applyReport,
@@ -498,7 +498,7 @@ export default {
     defer(
       ctx,
       forwardEstateAlert(env, {
-        attention: classifyAttention({
+        attention: forwardAttention({
           level: colourToLevel(embed?.color),
           signalClass,
           payload,
