@@ -26,6 +26,7 @@
 
 import { handleMeta } from "./_meta.js";
 import { ATTENTION_CLASSES, classifyAttention } from "./attention.js";
+import { forwardEstateAlert } from "./estate-sms.js";
 import {
   DRAWER_STATES,
   applyReport,
@@ -490,6 +491,24 @@ export default {
     // not propagate to the caller, since the event has already been
     // delivered to Discord and Discord is the source of truth.
     defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload));
+
+    // Arc IV: needs_you and security events also go to the Ramone text
+    // route. Best-effort, after Discord has the event, and a no-op unless
+    // both secrets are set.
+    defer(
+      ctx,
+      forwardEstateAlert(env, {
+        attention: classifyAttention({
+          level: colourToLevel(embed?.color),
+          signalClass,
+          payload,
+          title: embed?.title || "",
+        }),
+        title: embed?.title || "",
+        message: stripCodeFences(embed?.description || ""),
+        repo: payload?.repo ?? payload?.repository?.full_name ?? "",
+      }),
+    );
 
     return json(
       200,

@@ -34,6 +34,9 @@ id = "bcf2b463496f4f4fbb886ab2d10f225d"
 #   npx wrangler secret put GARDENER_WEBHOOK_URL
 #   npx wrangler secret put RELIABILITY_WEBHOOK_URL
 #   npx wrangler secret put VAULT_BACKUPS_WEBHOOK_URL
+# Arc IV text forward (Hermes estate_sms route on Core, needs_you and security only):
+#   npx wrangler secret put ESTATE_ALERT_WEBHOOK_URL
+#   npx wrangler secret put ATLAS_ESTATE_WEBHOOK_SECRET
 # For local dev, copy .dev.vars.example to .dev.vars instead.
 
 # Arc IV morning check: looks at the drawer and recent events, records the

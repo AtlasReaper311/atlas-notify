@@ -1,0 +1,83 @@
+/**
+ * Arc IV: forward events that need Atlas to the Ramone text route.
+ *
+ * Discord already receives every event. This adds one more best-effort
+ * delivery for the two attention classes that justify a text: needs_you
+ * and security. Practice, machine_silent and informational events are
+ * never forwarded. The target is Hermes' own webhook route on SPECULAR-CORE
+ * (SMS only), reached through a public hostname on the ramone tunnel.
+ *
+ * Secrets (set with wrangler secret put, never in source):
+ *   ESTATE_ALERT_WEBHOOK_URL      full URL of the Hermes estate_sms route
+ *   ATLAS_ESTATE_WEBHOOK_SECRET   shared HMAC secret
+ *
+ * A Core-down alert cannot reach Hermes because Hermes runs on Core. That
+ * case stays on Discord by design.
+ */
+
+export const FORWARD_ATTENTION = Object.freeze(new Set(["needs_you", "security"]));
+export const MESSAGE_MAX = 200;
+export const FORWARD_TIMEOUT_MS = 5000;
+
+function hex(buffer) {
+  return [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** HMAC-SHA256 over `${timestamp}.${rawBody}`, hex encoded. */
+export async function signEstateBody(secret, timestamp, rawBody) {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  return hex(await crypto.subtle.sign("HMAC", key, enc.encode(`${timestamp}.${rawBody}`)));
+}
+
+function clip(value, max) {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/**
+ * @returns {Promise<boolean>} true when the route reported delivery. Never throws.
+ */
+export async function forwardEstateAlert(env, { attention, title, message, repo }, now = Date.now()) {
+  if (!FORWARD_ATTENTION.has(attention)) return false;
+  if (!env.ESTATE_ALERT_WEBHOOK_URL || !env.ATLAS_ESTATE_WEBHOOK_SECRET) return false;
+
+  try {
+    const ts = String(Math.floor(now / 1000));
+    const body = JSON.stringify({
+      event_type: "atlas_estate_alert",
+      title: clip(title, 120),
+      message: clip(message, MESSAGE_MAX),
+      repo: clip(repo, 120),
+      attention,
+      ts,
+    });
+    const signature = await signEstateBody(env.ATLAS_ESTATE_WEBHOOK_SECRET, ts, body);
+    const response = await fetch(env.ESTATE_ALERT_WEBHOOK_URL, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-webhook-event": "atlas_estate_alert",
+        "x-webhook-timestamp": ts,
+        "x-webhook-signature-v2": signature,
+      },
+      body,
+      signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      console.error("[atlas-notify] estate text forward rejected", response.status);
+      return false;
+    }
+    return true;
+  } catch {
+    // Discord has the event already. Do not log the URL or error detail.
+    console.error("[atlas-notify] estate text forward failed");
+    return false;
+  }
+}
