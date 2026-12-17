@@ -20,6 +20,17 @@ import { applyReport, applyTransition, entryId, loadEntry, saveEntry } from "./d
 
 export const FORWARD_ATTENTION = Object.freeze(new Set(["needs_you", "security"]));
 export const MESSAGE_MAX = 200;
+export const DEDUPE_TTL_SECONDS = 6 * 60 * 60;
+export const DAILY_TEXT_CAP = 8;
+
+// Texts cost money and are for things Atlas could miss on Discord. Only
+// these signal classes text on a failure. Everything else that needs Atlas
+// stays on Discord, the alerts channel, the drawer and the status page.
+export const URGENT_FAILURE_CLASSES = Object.freeze(
+  new Set(["infra_health", "alerts", "vault_backups", "quota_cost"]),
+);
+const URGENT_SERVICES = Object.freeze(new Set(["ramone-uptime-witness"]));
+const URGENT_SEVERITIES = Object.freeze(new Set(["critical", "high"]));
 export const FORWARD_TIMEOUT_MS = 5000;
 
 /**
@@ -41,6 +52,68 @@ export function forwardAttention(input) {
     return "needs_you";
   }
   return recorded;
+}
+
+/**
+ * Is this event worth a text? Pure. `attention` is the forward attention.
+ *  - infra_health, alerts, vault_backups or quota_cost at failure level
+ *  - a failure from the Ramone uptime witness
+ *  - a secret scanning alert, or a high or critical advisory naming one of
+ *    our repositories
+ *  - a labelled delivery drill, so the path can be tested
+ *  - any caller that sets `text_alert: true` on an authenticated event
+ * CI, deploy, PR and Dependabot failures are never texted.
+ */
+export function isTextWorthy({ attention, level, signalClass, payload, eventName } = {}) {
+  if (!FORWARD_ATTENTION.has(attention)) return false;
+  if (payload?.practice === true && payload?.delivery_test === true) return true;
+  if (payload?.text_alert === true) return true;
+  if (attention === "security") {
+    if (eventName === "secret_scanning_alert") return true;
+    const severity = String(
+      payload?.security_advisory?.severity ?? payload?.repository_advisory?.severity ?? "",
+    ).toLowerCase();
+    return URGENT_SEVERITIES.has(severity);
+  }
+  if (level !== "failure") return false;
+  if (URGENT_FAILURE_CLASSES.has(signalClass)) return true;
+  return URGENT_SERVICES.has(String(payload?.fields?.service ?? ""));
+}
+
+async function sha(text) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return hex(digest).slice(0, 24);
+}
+
+/**
+ * One text per distinct alert per six hours, and at most eight a day.
+ * Best-effort: if storage is unavailable the text is sent rather than lost.
+ * Drills are exempt so the path can be tested.
+ */
+async function withinTextBudget(env, { title, repo }, drill, nowMs) {
+  if (drill || !env.NOTIFY_LOG) return true;
+  try {
+    if (await env.NOTIFY_LOG.get(await dedupeKey(title, repo))) return false;
+    const sent = Number((await env.NOTIFY_LOG.get(countKey(nowMs))) || "0");
+    return sent < DAILY_TEXT_CAP;
+  } catch {
+    return true;
+  }
+}
+
+const dedupeKey = async (title, repo) => `estate-sms:dedupe:${await sha(`${title}|${repo}`)}`;
+const countKey = (nowMs) => `estate-sms:count:${new Date(nowMs).toISOString().slice(0, 10)}`;
+
+/** Count a text only once it was actually delivered, so a failed send never uses up the budget. */
+async function recordTextSent(env, { title, repo }, drill, nowMs) {
+  if (drill || !env.NOTIFY_LOG) return;
+  try {
+    const sent = Number((await env.NOTIFY_LOG.get(countKey(nowMs))) || "0");
+    await env.NOTIFY_LOG.put(await dedupeKey(title, repo), "1", { expirationTtl: DEDUPE_TTL_SECONDS });
+    await env.NOTIFY_LOG.put(countKey(nowMs), String(sent + 1), { expirationTtl: 2 * 24 * 60 * 60 });
+  } catch {
+    // Budget bookkeeping is best-effort.
+  }
 }
 
 function hex(buffer) {
@@ -126,9 +199,10 @@ async function recordOutcome(env, delivered, detail, nowIso) {
  * a later success marks that entry fixed. Never throws.
  * @returns {Promise<boolean>} true when the route reported delivery.
  */
-export async function forwardEstateAlert(env, { attention, title, message, repo }, now = Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
-  if (!FORWARD_ATTENTION.has(attention)) return false;
+export async function forwardEstateAlert(env, { attention, title, message, repo, urgent = false, drill = false }, now = Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms))) {
+  if (!FORWARD_ATTENTION.has(attention) || urgent !== true) return false;
   if (!env.ESTATE_ALERT_WEBHOOK_URL || !env.ATLAS_ESTATE_WEBHOOK_SECRET) return false;
+  if (!(await withinTextBudget(env, { title, repo }, drill, now))) return false;
 
   try {
     const payload = {
@@ -146,6 +220,7 @@ export async function forwardEstateAlert(env, { attention, title, message, repo 
     if (!result.delivered) {
       console.error("[atlas-notify] estate text forward failed", result.detail);
     }
+    if (result.delivered) await recordTextSent(env, { title, repo }, drill, now);
     await recordOutcome(env, result.delivered, result.detail, new Date().toISOString());
     return result.delivered;
   } catch {
