@@ -547,6 +547,31 @@ describe("signal-class channel routing (v1.1.0)", () => {
     expect(captured.embeds[0].footer).toEqual({ text: "atlas-watch" });
   });
 
+  it("renders an atlas-daily-digest warning as an alert, not an unrecognised source", async () => {
+    let captured = null;
+    mockDiscordSuccess("/api/webhooks/test-id/test-token", (body) => {
+      captured = body;
+    });
+
+    const res = await worker.fetch(
+      envelope({
+        source: "atlas-daily-digest",
+        level: "warning",
+        title: "Morning digest for 2026-12-17 was not written",
+        message: "webhook: Discord webhook rejected the digest (HTTP 404)",
+      }),
+      ROUTED_ENV,
+      ctx,
+    );
+
+    expect(res.status).toBe(200);
+    expect((await res.json()).event).toBe("atlas-daily-digest");
+    expect(captured.embeds[0].title).toBe(
+      "Morning digest for 2026-12-17 was not written",
+    );
+    expect(captured.embeds[0].description).toContain("HTTP 404");
+  });
+
   it("routes signal_class rag_queries to its dedicated webhook", async () => {
     mockDiscordSuccess("/api/webhooks/rag-id/rag-token");
 
