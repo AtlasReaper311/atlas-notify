@@ -440,7 +440,7 @@ export default {
     // Routine GitHub traffic is recorded for the digest and status page but
     // not posted unless an opt-in channel exists. Routine Dependabot pull
     // requests never post; genuine security alerts keep their own class.
-    if (isLogOnlyGitHub(auth.dialect, githubEventName, signalClass, env)) {
+    if (isLogOnlyGitHub(auth.dialect, githubEventName, signalClass, env, payload)) {
       defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload));
       if (githubEventName === "push") defer(ctx, purgePulseCache(env));
       return json(
@@ -1334,9 +1334,15 @@ function githubSignalClass(eventName, payload) {
  * github_activity posts only when GITHUB_ACTIVITY_WEBHOOK_URL is set.
  * A routine Dependabot pull request (class deps_security, event
  * pull_request) never posts; dependabot_alert and friends are unaffected.
+ * A global security_advisory with no repository is record-only too.
  */
-function isLogOnlyGitHub(dialect, eventName, signalClass, env) {
+function isLogOnlyGitHub(dialect, eventName, signalClass, env, payload) {
   if (dialect !== "github") return false;
+  // GitHub's security_advisory webhook fires for every reviewed advisory in
+  // the global database. Only one that names a repository of ours is news.
+  if (eventName === "security_advisory" && !payload?.repository?.full_name) {
+    return true;
+  }
   if (signalClass === "github_activity") return !env.GITHUB_ACTIVITY_WEBHOOK_URL;
   return signalClass === "deps_security" && eventName === "pull_request";
 }

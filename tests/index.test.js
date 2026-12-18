@@ -902,18 +902,13 @@ describe("GitHub event routing (v1.3.0)", () => {
     );
   });
 
-  it("keeps a global high severity advisory neutral and out of the alerts channel", async () => {
+  it("records a global advisory without posting or mirroring it", async () => {
     const waitCtx = makeWaitCtx();
     const env = {
       ...GH_ENV,
       ALERTS_WEBHOOK_URL: "https://discord.com/api/webhooks/alerts-id/alerts-token",
     };
-    let captured = null;
-    // Only the advisories channel is mocked. A mirror to alerts would be an
-    // unmocked fetch and fail the test.
-    mockDiscordSuccess("/api/webhooks/security-id/security-token", (b) => {
-      captured = b;
-    });
+    // No Discord call is mocked: any outbound fetch fails the test.
     const res = await worker.fetch(
       await ghRequest("security_advisory", {
         action: "updated",
@@ -927,8 +922,8 @@ describe("GitHub event routing (v1.3.0)", () => {
       waitCtx.ctx,
     );
     expect(res.status).toBe(200);
+    expect((await res.json()).persisted).toBe(true);
     await waitCtx.wait();
-    expect(captured.embeds[0].color).toBe(0xaaa9a0);
   });
 
   it("dedupes identical security_advisory deliveries", async () => {
@@ -943,6 +938,7 @@ describe("GitHub event routing (v1.3.0)", () => {
         summary: "Repeated advisory",
         html_url: "https://github.com/advisories/GHSA-dupe-1234",
       },
+      repository: { full_name: "AtlasReaper311/example" },
     };
 
     const first = await worker.fetch(
