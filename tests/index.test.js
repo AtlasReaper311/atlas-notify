@@ -1004,8 +1004,7 @@ describe("GitHub event routing (v1.3.0)", () => {
     expect(res.status).toBe(200);
   });
 
-  it("routes a dependabot pull request to the deps_security channel", async () => {
-    mockDiscordSuccess("/api/webhooks/deps-id/deps-token");
+  it("records a routine dependabot pull request without posting it", async () => {
     const res = await worker.fetch(
       await ghRequest("pull_request", {
         action: "opened",
@@ -1021,10 +1020,10 @@ describe("GitHub event routing (v1.3.0)", () => {
       ctx,
     );
     expect(res.status).toBe(200);
+    expect((await res.json()).persisted).toBe(true);
   });
 
-  it("leaves a push event on the default channel", async () => {
-    mockDiscordSuccess();
+  it("records a push without posting when no activity channel is set", async () => {
     const res = await worker.fetch(
       await ghRequest("push", {
         ref: "refs/heads/main",
@@ -1040,6 +1039,36 @@ describe("GitHub event routing (v1.3.0)", () => {
       ctx,
     );
     expect(res.status).toBe(200);
+    expect((await res.json()).persisted).toBe(true);
+  });
+
+  it("posts a push to the activity channel when GITHUB_ACTIVITY_WEBHOOK_URL is set", async () => {
+    mockDiscordSuccess("/api/webhooks/activity-id/activity-token");
+    const res = await worker.fetch(
+      await ghRequest("push", {
+        ref: "refs/heads/main",
+        head_commit: { id: "abc1234", message: "do things", url: "https://github.com/x/y/commit/abc1234" },
+        repository: { full_name: "AtlasReaper311/x" },
+        pusher: { name: "atlas" },
+      }),
+      {
+        ...GH_ENV,
+        GITHUB_ACTIVITY_WEBHOOK_URL: "https://discord.com/api/webhooks/activity-id/activity-token",
+      },
+      ctx,
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("keeps a ping visible in the default channel", async () => {
+    mockDiscordSuccess();
+    const res = await worker.fetch(
+      await ghRequest("ping", { zen: "Keep it logically awesome.", repository: { full_name: "AtlasReaper311/x" } }),
+      GH_ENV,
+      ctx,
+    );
+    expect(res.status).toBe(200);
+    expect((await res.json()).persisted).toBeUndefined();
   });
 });
 

@@ -421,6 +421,9 @@ export default {
       gardener: "GARDENER_WEBHOOK_URL",
       vault_backups: "VAULT_BACKUPS_WEBHOOK_URL",
       digest: "DIGEST_WEBHOOK_URL",
+      // Opt-in repo chatter: pushes, PRs, branch deletes. Never falls back
+      // to the default channel; see isLogOnlyGitHub below.
+      github_activity: "GITHUB_ACTIVITY_WEBHOOK_URL",
     };
     const classSecretName = CLASS_WEBHOOK_SECRETS[signalClass];
     const webhookUrl =
@@ -430,6 +433,19 @@ export default {
       return json(
         200,
         { ok: true, dialect: auth.dialect, event: eventLabel, deduped: true },
+        corsHeaders(request),
+      );
+    }
+
+    // Routine GitHub traffic is recorded for the digest and status page but
+    // not posted unless an opt-in channel exists. Routine Dependabot pull
+    // requests never post; genuine security alerts keep their own class.
+    if (isLogOnlyGitHub(auth.dialect, githubEventName, signalClass, env)) {
+      defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload));
+      if (githubEventName === "push") defer(ctx, purgePulseCache(env));
+      return json(
+        200,
+        { ok: true, dialect: auth.dialect, event: eventLabel, persisted: true },
         corsHeaders(request),
       );
     }
@@ -1295,19 +1311,34 @@ function githubSignalClass(eventName, payload) {
     case "issues":
       return ["opened", "reopened"].includes(payload?.action)
         ? "reviews"
-        : null;
+        : "github_activity";
     case "pull_request": {
       const login = payload?.pull_request?.user?.login ?? "";
       if (login === "dependabot[bot]") {
         return ["opened", "reopened", "closed"].includes(payload?.action)
           ? "deps_security"
-          : null;
+          : "github_activity";
       }
-      return payload?.action === "review_requested" ? "reviews" : null;
+      return payload?.action === "review_requested" ? "reviews" : "github_activity";
     }
-    default:
+    case "ping":
+      // A connection test should stay visible in the default channel.
       return null;
+    default:
+      return "github_activity";
   }
+}
+
+/**
+ * True for native GitHub events that should be recorded but not posted.
+ * github_activity posts only when GITHUB_ACTIVITY_WEBHOOK_URL is set.
+ * A routine Dependabot pull request (class deps_security, event
+ * pull_request) never posts; dependabot_alert and friends are unaffected.
+ */
+function isLogOnlyGitHub(dialect, eventName, signalClass, env) {
+  if (dialect !== "github") return false;
+  if (signalClass === "github_activity") return !env.GITHUB_ACTIVITY_WEBHOOK_URL;
+  return signalClass === "deps_security" && eventName === "pull_request";
 }
 
 /**
@@ -1654,7 +1685,9 @@ async function runMorningCheck(env) {
     console.error("[atlas-notify] morning check failed");
     return;
   }
-  if (!env.DISCORD_WEBHOOK_URL) return;
+  // The morning line belongs with the briefings, not the catch-all.
+  const morningWebhook = env.DIGEST_WEBHOOK_URL || env.DISCORD_WEBHOOK_URL;
+  if (!morningWebhook) return;
   const colour = {
     all_good: COLOURS.success,
     something_wrong: COLOURS.failure,
@@ -1671,7 +1704,7 @@ async function runMorningCheck(env) {
     timestamp: status.checked_at,
   };
   try {
-    await fetch(env.DISCORD_WEBHOOK_URL, {
+    await fetch(morningWebhook, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ embeds: [embed] }),
