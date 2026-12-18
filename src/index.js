@@ -1056,6 +1056,15 @@ const ENVELOPE_FORMATTERS = {
   },
 
   /**
+   * atlas-daily-digest emits its own source name when a digest could not
+   * be written. It carries the standard alert fields, so it renders
+   * through the alert formatter instead of the "Unrecognised source" card.
+   */
+  "atlas-daily-digest"(p) {
+    return ENVELOPE_FORMATTERS.alert(p);
+  },
+
+  /**
    * Reliability transitions from the atlas-api-public evaluator. The
    * producer owns deduplication, cooldown, and storm suppression; this
    * formatter only renders the bounded evidence it is handed: the
