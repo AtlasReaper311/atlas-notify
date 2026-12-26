@@ -29,7 +29,7 @@ const PRACTICE_PATTERN = /\b(practice|drill|rehearsal)\b/i;
  * @param {{level?: string, signalClass?: string|null, payload?: object|null, title?: string}} input
  * @returns {"needs_you"|"security"|"machine_silent"|"practice"|"informational"}
  */
-export function classifyAttention({ level, signalClass, payload, title } = {}) {
+export function classifyAttention({ level, signalClass, payload, title, eventName } = {}) {
   const explicit = payload?.attention;
   if (typeof explicit === "string" && VALID.has(explicit)) return explicit;
 
@@ -47,6 +47,14 @@ export function classifyAttention({ level, signalClass, payload, title } = {}) {
   // names one of our repositories counts as a security signal.
   if (SECURITY_CLASSES.has(signalClass)) {
     return payload?.repository?.full_name ? "security" : "informational";
+  }
+
+  // A leaked secret in one of our repositories is a security signal even
+  // though GitHub routes it to the dependency channel. A resolved alert is
+  // history only. Ordinary dependency alerts stay informational below.
+  if (eventName === "secret_scanning_alert") {
+    const open = payload?.action !== "resolved";
+    return open && payload?.repository?.full_name ? "security" : "informational";
   }
 
   // Dependency traffic stays informational unless it is explicitly security.
