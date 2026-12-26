@@ -24,7 +24,8 @@
  * rejections are auth failures and unparseable envelope bodies.
  */
 
-import { handleMeta } from "./_meta.js";
+import { corsHeaders as kitCorsHeaders } from "./kit/cors.js";
+import { handleMeta } from "./kit/meta.js";
 import { ATTENTION_CLASSES, classifyAttention } from "./attention.js";
 import { forwardAttention, forwardEstateAlert, isTextWorthy } from "./estate-sms.js";
 import {
@@ -1448,17 +1449,14 @@ const ALLOWED_ORIGINS = [
 ];
 
 function corsHeaders(request) {
-  const origin = request.headers.get("Origin");
-  const headers = {
-    Vary: "Origin",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type",
-    "Access-Control-Max-Age": "86400",
-  };
-  if (origin && ALLOWED_ORIGINS.includes(origin)) {
-    headers["Access-Control-Allow-Origin"] = origin;
-  }
-  return headers;
+  // Methods, headers and max-age go to every caller, as before the kit;
+  // only the allow-origin header depends on the allowlist.
+  return kitCorsHeaders(request, {
+    allowedOrigins: ALLOWED_ORIGINS,
+    methods: "GET, POST, OPTIONS",
+    allowHeaders: "Authorization, Content-Type",
+    maxAge: 86400,
+  });
 }
 
 async function purgePulseCache(env) {

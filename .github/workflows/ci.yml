@@ -30,6 +30,9 @@ jobs:
         run: npm ci
       - name: Lint
         run: npm run lint
+
+      - name: Verify vendored worker-meta-kit files
+        run: python3 scripts/verify_vendored.py --manifest kit/worker-meta-kit-2.1.0.release-manifest.json --dir src/kit --file meta.js --file cors.js
       - name: Run tests
         run: npm test
       - name: Build exact Wrangler deployment candidate
