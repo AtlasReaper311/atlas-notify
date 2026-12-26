@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
 import worker from "../src/router.js";
+import { classifyAttention } from "../src/attention.js";
 import { DAILY_TEXT_CAP, forwardEstateAlert, isTextWorthy, signEstateBody } from "../src/estate-sms.js";
 
 const TOKEN = "test-notify-token-do-not-use-in-prod";
@@ -258,5 +259,107 @@ describe("GitHub webhook path to the text route", () => {
       repository,
     });
     expect(hermes()).toHaveLength(0);
+  });
+
+  describe("secret scanning alert protection canaries", () => {
+    const fakeRepo = { full_name: "example-owner/example-public-repo" };
+    const fakeAlert = {
+      secret_type: "example_fake_token_type",
+      html_url: "https://github.com/example-owner/example-public-repo/security/secret-scanning/1",
+    };
+
+    function kvEnv() {
+      const store = new Map();
+      return {
+        store,
+        env: {
+          ...ENV,
+          NOTIFY_LOG: {
+            get: async (k) => store.get(k) ?? null,
+            put: async (k, v) => store.set(k, v),
+            list: async () => ({ keys: [...store.keys()].map((name) => ({ name })) }),
+          },
+        },
+      };
+    }
+
+    it("rejects an unsigned or tampered secret scanning webhook with 401 and sends nothing", async () => {
+      const raw = JSON.stringify({ action: "created", alert: fakeAlert, repository: fakeRepo });
+      for (const headers of [
+        { "X-GitHub-Event": "secret_scanning_alert" },
+        { "X-GitHub-Event": "secret_scanning_alert", "X-Hub-Signature-256": "sha256=" + "0".repeat(64) },
+      ]) {
+        const w = waitCtx();
+        const res = await worker.fetch(
+          new Request("https://api.atlas-systems.uk/notify", { method: "POST", headers, body: raw }),
+          ENV,
+          w.ctx,
+        );
+        await w.wait();
+        expect(res.status).toBe(401);
+      }
+      expect(calls).toHaveLength(0);
+      expect(hermes()).toHaveLength(0);
+    });
+
+    it("texts a reopened secret scanning alert and records attention=security in /notify/recent", async () => {
+      const { env } = kvEnv();
+      const raw = JSON.stringify({ action: "reopened", alert: fakeAlert, repository: fakeRepo });
+      const w = waitCtx();
+      const res = await worker.fetch(
+        new Request("https://api.atlas-systems.uk/notify", {
+          method: "POST",
+          headers: { "X-GitHub-Event": "secret_scanning_alert", "X-Hub-Signature-256": await signGitHub(raw) },
+          body: raw,
+        }),
+        env,
+        w.ctx,
+      );
+      await w.wait();
+      expect(res.status).toBe(200);
+      expect(hermes()).toHaveLength(1);
+      expect(JSON.parse(hermes()[0].body).attention).toBe("security");
+
+      const recentRes = await worker.fetch(
+        new Request("https://api.atlas-systems.uk/notify/recent?limit=200", {
+          headers: { Authorization: `Bearer ${TOKEN}` },
+        }),
+        env,
+        waitCtx().ctx,
+      );
+      expect(recentRes.status).toBe(200);
+      const recent = await recentRes.json();
+      expect(recent.ok).toBe(true);
+      expect(recent.events).toHaveLength(1);
+      expect(recent.events[0].attention).toBe("security");
+      expect(recent.attentionCounts.security).toBe(1);
+    });
+
+    it("never texts a secret scanning alert that lacks a repository scope", async () => {
+      const res = await github("secret_scanning_alert", { action: "created", alert: fakeAlert });
+      expect(res.status).toBe(200);
+      expect(hermes()).toHaveLength(0);
+    });
+
+    it("proves eventName plumbing is load-bearing for secret scanning classification and texting", () => {
+      const payload = { action: "created", alert: fakeAlert, repository: fakeRepo };
+      const withEvent = classifyAttention({
+        level: "warning",
+        signalClass: "deps_security",
+        payload,
+        title: "Secret scanning alert",
+        eventName: "secret_scanning_alert",
+      });
+      const withoutEvent = classifyAttention({
+        level: "warning",
+        signalClass: "deps_security",
+        payload,
+        title: "Secret scanning alert",
+      });
+      expect(withEvent).toBe("security");
+      expect(withoutEvent).toBe("informational");
+      expect(isTextWorthy({ attention: withEvent, level: "warning", signalClass: "deps_security", payload, eventName: "secret_scanning_alert" })).toBe(true);
+      expect(isTextWorthy({ attention: withoutEvent, level: "warning", signalClass: "deps_security", payload })).toBe(false);
+    });
   });
 });
