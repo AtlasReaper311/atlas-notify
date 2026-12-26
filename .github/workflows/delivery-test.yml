@@ -1,0 +1,18 @@
+name: delivery test (temporary)
+
+on:
+  push:
+    branches: [delivery-test-20261226]
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    uses: AtlasReaper311/atlas-notify/.github/workflows/notify.yml@main
+    with:
+      status: skipped
+      kind: ci
+      title: "TEST (no action needed): atlas-notify delivery check"
+    secrets:
+      NOTIFY_TOKEN: ${{ secrets.NOTIFY_TOKEN }}
