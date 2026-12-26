@@ -562,14 +562,19 @@ export default {
  * so history written before the per-day split stays visible until it
  * ages out of the window naturally.
  */
-async function readRecentWindow(env, limit) {
+async function readRecentWindow(env, limit, matches = null) {
   const collected = [];
+  // With a filter, the page is full when enough events MATCH, not enough
+  // events exist. Stopping on the raw count filtered a short window and could
+  // return nothing while older matching events were still stored.
+  const enough = () =>
+    (matches ? collected.filter(matches).length : collected.length) >= limit;
   const cursor = new Date();
   for (let back = 0; back < RECENT_DAY_SPAN; back += 1) {
     const key = `${RECENT_DAY_PREFIX}${cursor.toISOString().slice(0, 10)}`;
     const raw = await env.NOTIFY_LOG.get(key);
     if (raw) collected.push(...safeParseArray(raw));
-    if (collected.length >= limit) return collected;
+    if (enough()) return collected;
     cursor.setUTCDate(cursor.getUTCDate() - 1);
   }
   const legacy = await env.NOTIFY_LOG.get(RECENT_KEY);
@@ -606,8 +611,14 @@ async function handleRecent(url, env, cors) {
   // other place that assigns it, keeps the linter happy and avoids
   // a dead initial assignment.
   let events;
+  const matches =
+    wantLevels || wantAttention
+      ? (e) =>
+          (!wantLevels || wantLevels.has(e.level)) &&
+          (!wantAttention || wantAttention.has(e.attention))
+      : null;
   try {
-    events = await readRecentWindow(env, limit);
+    events = await readRecentWindow(env, limit, matches);
   } catch {
     events = [];
   }
