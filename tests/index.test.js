@@ -251,6 +251,32 @@ describe("per-day recent buffer", () => {
     return res.json();
   }
 
+  it("applies level and attention filters before the page limit, across days", async () => {
+    const { env } = makeLogEnv();
+    const day = (back) => {
+      const d = new Date();
+      d.setUTCDate(d.getUTCDate() - back);
+      return `notify:recent:v2:${d.toISOString().slice(0, 10)}`;
+    };
+    const ev = (n, level, attention) => ({ ts: new Date().toISOString(), level, event: "alert", title: `e${n}`, attention });
+    // Today holds only successes. The failures are on earlier days.
+    await env.NOTIFY_LOG.put(day(0), JSON.stringify([ev(1, "success", "informational"), ev(2, "success", "informational"), ev(3, "success", "informational")]));
+    await env.NOTIFY_LOG.put(day(1), JSON.stringify([ev(4, "failure", "needs_you"), ev(5, "success", "informational")]));
+    await env.NOTIFY_LOG.put(day(2), JSON.stringify([ev(6, "failure", "needs_you")]));
+    const waitCtx = makeWaitCtx();
+
+    const failures = await readRecent(env, waitCtx, "limit=2&level=failure");
+    expect(failures.events.map((e) => e.title)).toEqual(["e4", "e6"]);
+    const needs = await readRecent(env, waitCtx, "limit=5&attention=needs_you");
+    expect(needs.events.map((e) => e.title)).toEqual(["e4", "e6"]);
+
+    // The unfiltered read the hands-off trial depends on keeps its shape: the
+    // newest events first, stopping once the limit is met.
+    const plain = await readRecent(env, waitCtx, "limit=2");
+    expect(plain.events.map((e) => e.title)).toEqual(["e1", "e2"]);
+    expect(plain.total).toBe(3);
+  });
+
   it("logs recent-event persistence failures without event contents", async () => {
     const { env } = makeInspectableLogEnv();
     const waitCtx = makeWaitCtx();
