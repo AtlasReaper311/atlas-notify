@@ -208,3 +208,55 @@ describe("estate text forward", () => {
     });
   });
 });
+
+describe("GitHub webhook path to the text route", () => {
+  async function signGitHub(rawBody) {
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey("raw", enc.encode(TOKEN), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const mac = await crypto.subtle.sign("HMAC", key, enc.encode(rawBody));
+    return "sha256=" + [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function github(event, payload) {
+    const raw = JSON.stringify(payload);
+    const w = waitCtx();
+    const res = await worker.fetch(
+      new Request("https://api.atlas-systems.uk/notify", {
+        method: "POST",
+        headers: { "X-GitHub-Event": event, "X-Hub-Signature-256": await signGitHub(raw) },
+        body: raw,
+      }),
+      ENV,
+      w.ctx,
+    );
+    await w.wait();
+    return res;
+  }
+
+  const repository = { full_name: "AtlasReaper311/atlas-notify" };
+
+  it("texts an open secret scanning alert", async () => {
+    const res = await github("secret_scanning_alert", {
+      action: "created",
+      alert: { secret_type: "github_personal_access_token", html_url: "https://github.com/x/y/security/secret-scanning/1" },
+      repository,
+    });
+    expect(res.status).toBe(200);
+    expect(hermes()).toHaveLength(1);
+    expect(JSON.parse(hermes()[0].body).attention).toBe("security");
+  });
+
+  it("does not text a resolved secret scanning alert", async () => {
+    await github("secret_scanning_alert", { action: "resolved", alert: { secret_type: "x" }, repository });
+    expect(hermes()).toHaveLength(0);
+  });
+
+  it("does not text an ordinary Dependabot alert, even a high one", async () => {
+    await github("dependabot_alert", {
+      action: "created",
+      alert: { dependency: { package: { name: "lodash" } }, security_vulnerability: { severity: "high" }, security_advisory: { summary: "x" } },
+      repository,
+    });
+    expect(hermes()).toHaveLength(0);
+  });
+});

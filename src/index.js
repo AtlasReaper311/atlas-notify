@@ -441,7 +441,7 @@ export default {
     // not posted unless an opt-in channel exists. Routine Dependabot pull
     // requests never post; genuine security alerts keep their own class.
     if (isLogOnlyGitHub(auth.dialect, githubEventName, signalClass, env, payload)) {
-      defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload));
+      defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload, githubEventName));
       if (githubEventName === "push") defer(ctx, purgePulseCache(env));
       return json(
         200,
@@ -454,7 +454,7 @@ export default {
       payload?.persist_only === true &&
       webhookUrl === env.DISCORD_WEBHOOK_URL
     ) {
-      defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload));
+      defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload, githubEventName));
       return json(
         200,
         { ok: true, dialect: auth.dialect, event: eventLabel, persisted: true },
@@ -507,7 +507,7 @@ export default {
     // buffer for the Lab Failure log. Best-effort: any KV failure must
     // not propagate to the caller, since the event has already been
     // delivered to Discord and Discord is the source of truth.
-    defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload));
+    defer(ctx, persistRecent(env, auth.dialect, eventLabel, embed, signalClass, payload, githubEventName));
 
     // Arc IV: needs_you and security events also go to the Ramone text
     // route. Best-effort, after Discord has the event, and a no-op unless
@@ -518,6 +518,7 @@ export default {
         signalClass,
         payload,
         title: embed?.title || "",
+        eventName: githubEventName,
       };
       const forwardAtt = forwardAttention(forwardInput);
       defer(
@@ -691,6 +692,7 @@ async function persistRecent(
   embed,
   signalClass,
   payload = null,
+  eventName = null,
 ) {
   if (!env.NOTIFY_LOG) return;
   try {
@@ -711,6 +713,7 @@ async function persistRecent(
         signalClass,
         payload,
         title: embed?.title || "",
+        eventName,
       }),
       title: embed?.title || "",
       // Description can be a code-fenced raw body for fallback embeds;

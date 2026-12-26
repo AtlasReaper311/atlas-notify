@@ -69,7 +69,7 @@ export function isTextWorthy({ attention, level, signalClass, payload, eventName
   if (payload?.practice === true && payload?.delivery_test === true) return true;
   if (payload?.text_alert === true) return true;
   if (attention === "security") {
-    if (eventName === "secret_scanning_alert") return true;
+    if (eventName === "secret_scanning_alert") return payload?.action !== "resolved";
     const severity = String(
       payload?.security_advisory?.severity ?? payload?.repository_advisory?.severity ?? "",
     ).toLowerCase();
