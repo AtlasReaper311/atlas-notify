@@ -74,15 +74,31 @@ export function eventType(ev) {
 }
 
 /**
+ * Parse "workflow on branch (sha)" from a stored CI message.
+ * Returns null if the message cannot be parsed unambiguously.
+ */
+function parseCiMessage(message) {
+  const firstLine = String(message || "").split(/\r?\n/, 1)[0].replace(/\s+/g, " ").trim();
+  const match = /^(.+?)\s+on\s+([^\s()]+)\s+\([^)\s]+\)(?:\s|$)/i.exec(firstLine);
+  if (!match) return null;
+  const workflow = match[1].trim().toLowerCase();
+  const branch = match[2].trim().toLowerCase();
+  if (!workflow || !branch) return null;
+  return { workflow, branch };
+}
+
+/**
  * Internal-only key used to match a failure event with a later success event.
  * Returns null whenever an event cannot be matched unambiguously, so unknown
  * failures never clear themselves. This key is never returned in status output.
+ *
+ * Security events (secret scanning, advisories) and Pages deploys never
+ * auto-clear by title here, so an unrelated alert or preview deploy cannot
+ * hide an active failure.
  */
 export function recoveryKey(ev) {
   if (!ev || typeof ev !== "object") return null;
-  if (typeof ev.recovery_key === "string" && ev.recovery_key.trim()) {
-    return `explicit:${ev.recovery_key.trim().toLowerCase()}`;
-  }
+  if (ev.attention === "security") return null;
   const title = String(ev.title || "").replace(/\s+/g, " ").trim();
   if (!title) return null;
 
@@ -90,17 +106,17 @@ export function recoveryKey(ev) {
   if ((match = /^container health:\s*(.+)$/i.exec(title))) {
     return `docker:${match[1].toLowerCase()}`;
   }
-  if ((match = /^pages deploy (?:failed|succeeded):\s*(.+)$/i.exec(title))) {
-    return `pages_deploy:${match[1].toLowerCase()}`;
-  }
   if ((match = /^ci (?:failed|passed|cancelled):\s*(.+)$/i.exec(title))) {
-    return `ci:${match[1].toLowerCase()}`;
+    const parsed = parseCiMessage(ev.message);
+    if (!parsed) return null;
+    return `ci:${match[1].toLowerCase()}:${parsed.workflow}:${parsed.branch}`;
   }
   if ((match = /^(?:deployed|deploy failed|deploy succeeded):\s*(.+)$/i.exec(title))) {
     return `deploy:${match[1].toLowerCase()}`;
   }
-  if (/^infra health\b/i.test(title)) {
-    return "infra_health:sentinel";
+  const lowerTitle = title.toLowerCase();
+  if (lowerTitle === "infra health degraded" || lowerTitle === "infra health recovered") {
+    return "infra_health:degraded";
   }
   if (/^daily backup\b/i.test(title)) {
     return "backup:daily";
@@ -113,12 +129,6 @@ export function recoveryKey(ev) {
   }
   if (/^forge (?:unreachable|back up)\b/i.test(title)) {
     return "witness:forge";
-  }
-  if ((match = /^secret scanning (?:created|reopened|resolved):\s*(.+)$/i.exec(title))) {
-    return `secret_scanning:${match[1].toLowerCase()}`;
-  }
-  if ((match = /^security advisory (?:published|updated|withdrawn|unpublished):\s*(.+)$/i.exec(title))) {
-    return `security_advisory:${match[1].toLowerCase()}`;
   }
   return null;
 }
