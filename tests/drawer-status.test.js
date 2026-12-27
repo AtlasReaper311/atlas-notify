@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/router.js";
 import { applyReport, applyTransition, entryId, MAX_ATTEMPTS, validateReport } from "../src/drawer.js";
-import { computeStatus, HEARTBEAT_STALE_MS } from "../src/status.js";
+import { computeStatus, HEARTBEAT_STALE_MS, renderStatusHtml } from "../src/status.js";
 
 const TOKEN = "test-notify-token-do-not-use-in-prod";
 const NOW = "2026-12-17T12:00:00.000Z";
@@ -119,6 +119,165 @@ describe("computeStatus", () => {
     const recent = (attention) => [{ ts: NOW, level: "failure", attention }];
     expect(computeStatus({ ...base, events: recent("needs_you") }).state).toBe("something_wrong");
     expect(computeStatus({ ...base, events: recent("security") }).state).toBe("something_wrong");
+  });
+
+  it("shows all_good with a recovered summary when all earlier failures recovered", () => {
+    const events = [
+      { ts: "2026-12-17T10:30:00.000Z", level: "success", attention: "informational", event: "infra_health", signal_class: "infra_health", title: "Infra health recovered" },
+      { ts: "2026-12-17T10:05:00.000Z", level: "failure", attention: "needs_you", event: "infra_health", signal_class: "infra_health", title: "Infra health degraded" },
+      { ts: "2026-12-17T09:45:00.000Z", level: "success", attention: "informational", event: "alert", signal_class: "cicd", title: "CI passed: AtlasReaper311/private-secret-repo", message: "Tests on main (abc1234)" },
+      { ts: "2026-12-17T09:30:00.000Z", level: "failure", attention: "needs_you", event: "alert", signal_class: "cicd", title: "CI failed: AtlasReaper311/private-secret-repo", message: "Tests on main (0001111)" },
+    ];
+    const status = computeStatus({ ...base, events });
+    expect(status.state).toBe("all_good");
+    expect(status.recent).toMatchObject({
+      needs_you: 0,
+      security: 0,
+      recovered: 2,
+      by_type: {},
+      recovered_by_type: { ci: 1, infra: 1 },
+    });
+    expect(status.reasons).toEqual(["2 problems earlier, all recovered (ci: 1, infra: 1)"]);
+    const html = renderStatusHtml(status);
+    expect(html).toContain("All good");
+    expect(html).toContain("2 problems earlier, all recovered (ci: 1, infra: 1)");
+    expect(JSON.stringify(status)).not.toContain("private-secret-repo");
+    expect(html).not.toContain("private-secret-repo");
+  });
+
+  it("stays red when a failure has no matching recovery and hides private names", () => {
+    const events = [
+      { ts: "2026-12-17T11:00:00.000Z", level: "failure", attention: "needs_you", event: "alert", signal_class: "cicd", title: "CI failed: AtlasReaper311/example-private-repo", message: "Tests on main (abc1234)" },
+      { ts: "2026-12-17T11:05:00.000Z", level: "success", attention: "informational", event: "alert", signal_class: "cicd", title: "CI passed: AtlasReaper311/atlas-notify", message: "Tests on main (def5678)" },
+    ];
+    const status = computeStatus({ ...base, events });
+    expect(status.state).toBe("something_wrong");
+    expect(status.recent).toMatchObject({
+      needs_you: 1,
+      recovered: 0,
+      by_type: { ci: 1 },
+    });
+    expect(status.reasons).toEqual(["1 failure event(s) in the last 24h (ci: 1)"]);
+    expect(JSON.stringify(status)).not.toContain("example-private-repo");
+    expect(renderStatusHtml(status)).not.toContain("example-private-repo");
+  });
+
+  it("never clears security alerts by title (two secret alerts with one resolved)", () => {
+    const events = [
+      { ts: "2026-12-17T09:00:00.000Z", level: "failure", attention: "security", event: "github:secret_scanning_alert", signal_class: "deps_security", title: "Secret scanning created: AtlasReaper311/example-repo" },
+      { ts: "2026-12-17T09:10:00.000Z", level: "failure", attention: "security", event: "github:secret_scanning_alert", signal_class: "deps_security", title: "Secret scanning created: AtlasReaper311/example-repo" },
+      { ts: "2026-12-17T09:20:00.000Z", level: "success", attention: "informational", event: "github:secret_scanning_alert", signal_class: "deps_security", title: "Secret scanning resolved: AtlasReaper311/example-repo" },
+    ];
+    const status = computeStatus({ ...base, events });
+    expect(status.state).toBe("something_wrong");
+    expect(status.recent).toMatchObject({ security: 2, recovered: 0, by_type: { security: 2 } });
+  });
+
+  it("requires matching CI workflow and branch, and stays red when message is unparseable", () => {
+    const otherBranch = computeStatus({
+      ...base,
+      events: [
+        { ts: "2026-12-17T09:00:00.000Z", level: "failure", attention: "needs_you", event: "alert", signal_class: "cicd", title: "CI failed: AtlasReaper311/example-repo", message: "Tests on main (aaa1111)" },
+        { ts: "2026-12-17T09:10:00.000Z", level: "success", attention: "informational", event: "alert", signal_class: "cicd", title: "CI passed: AtlasReaper311/example-repo", message: "Tests on feat/other (bbb2222)" },
+      ],
+    });
+    expect(otherBranch.state).toBe("something_wrong");
+    expect(otherBranch.recent).toMatchObject({ needs_you: 1, recovered: 0 });
+
+    const otherWorkflow = computeStatus({
+      ...base,
+      events: [
+        { ts: "2026-12-17T09:00:00.000Z", level: "failure", attention: "needs_you", event: "alert", signal_class: "cicd", title: "CI failed: AtlasReaper311/example-repo", message: "Deploy on main (aaa1111)" },
+        { ts: "2026-12-17T09:10:00.000Z", level: "success", attention: "informational", event: "alert", signal_class: "cicd", title: "CI passed: AtlasReaper311/example-repo", message: "Lint on main (bbb2222)" },
+      ],
+    });
+    expect(otherWorkflow.state).toBe("something_wrong");
+    expect(otherWorkflow.recent).toMatchObject({ needs_you: 1, recovered: 0 });
+
+    const unparseable = computeStatus({
+      ...base,
+      events: [
+        { ts: "2026-12-17T09:00:00.000Z", level: "failure", attention: "needs_you", event: "alert", signal_class: "cicd", title: "CI failed: AtlasReaper311/example-repo", message: "something unexpected" },
+        { ts: "2026-12-17T09:10:00.000Z", level: "success", attention: "informational", event: "alert", signal_class: "cicd", title: "CI passed: AtlasReaper311/example-repo", message: "something unexpected" },
+      ],
+    });
+    expect(unparseable.state).toBe("something_wrong");
+    expect(unparseable.recent).toMatchObject({ needs_you: 1, recovered: 0 });
+  });
+
+  it("does not clear a failed Pages deploy on a later preview deploy success", () => {
+    const events = [
+      { ts: "2026-12-17T09:00:00.000Z", level: "failure", attention: "needs_you", event: "pages_deploy", signal_class: "site_deploy", title: "Pages deploy failed: atlas-systems" },
+      { ts: "2026-12-17T09:15:00.000Z", level: "success", attention: "informational", event: "pages_deploy", signal_class: "site_deploy", title: "Pages deploy succeeded: atlas-systems" },
+    ];
+    const status = computeStatus({ ...base, events });
+    expect(status.state).toBe("something_wrong");
+    expect(status.recent).toMatchObject({ needs_you: 1, recovered: 0, by_type: { deploy: 1 } });
+  });
+
+  it("only recovers exact paired infra health titles (two different infra failures)", () => {
+    const events = [
+      { ts: "2026-12-17T09:00:00.000Z", level: "failure", attention: "needs_you", event: "infra_health", signal_class: "infra_health", title: "Infra health degraded" },
+      { ts: "2026-12-17T09:05:00.000Z", level: "failure", attention: "needs_you", event: "infra_health", signal_class: "infra_health", title: "Infra health: sentinel silent" },
+      { ts: "2026-12-17T09:15:00.000Z", level: "success", attention: "informational", event: "infra_health", signal_class: "infra_health", title: "Infra health recovered" },
+    ];
+    const status = computeStatus({ ...base, events });
+    expect(status.state).toBe("something_wrong");
+    expect(status.recent).toMatchObject({
+      needs_you: 1,
+      recovered: 1,
+      by_type: { infra: 1 },
+      recovered_by_type: { infra: 1 },
+    });
+  });
+
+  it("stays red when recovery cannot be proven (unknown match or practice success)", () => {
+    const unknownEvents = [
+      { ts: "2026-12-17T10:00:00.000Z", level: "failure", attention: "needs_you", event: "alert", signal_class: "alerts", title: "Custom unhandled failure in private-service" },
+      { ts: "2026-12-17T10:30:00.000Z", level: "success", attention: "informational", event: "alert", signal_class: "alerts", title: "Custom check ok in private-service" },
+    ];
+    const unknownStatus = computeStatus({ ...base, events: unknownEvents });
+    expect(unknownStatus.state).toBe("something_wrong");
+    expect(unknownStatus.recent).toMatchObject({ needs_you: 1, recovered: 0, by_type: { alerts: 1 } });
+    expect(JSON.stringify(unknownStatus)).not.toContain("private-service");
+
+    const practiceEvents = [
+      { ts: "2026-12-17T10:00:00.000Z", level: "failure", attention: "needs_you", event: "alert", title: "Ramone unreachable" },
+      { ts: "2026-12-17T10:30:00.000Z", level: "success", attention: "practice", event: "alert", title: "Ramone back up" },
+    ];
+    const practiceStatus = computeStatus({ ...base, events: practiceEvents });
+    expect(practiceStatus.state).toBe("something_wrong");
+    expect(practiceStatus.recent).toMatchObject({ needs_you: 1, recovered: 0, by_type: { ramone: 1 } });
+  });
+
+  it("turns red again when a new failure occurs after an earlier recovery", () => {
+    const events = [
+      { ts: "2026-12-17T09:00:00.000Z", level: "failure", attention: "needs_you", event: "alert", title: "Ramone unreachable" },
+      { ts: "2026-12-17T09:20:00.000Z", level: "success", attention: "informational", event: "alert", title: "Ramone back up" },
+      { ts: "2026-12-17T11:30:00.000Z", level: "failure", attention: "needs_you", event: "alert", title: "Ramone unreachable" },
+    ];
+    const status = computeStatus({ ...base, events });
+    expect(status.state).toBe("something_wrong");
+    expect(status.recent).toMatchObject({
+      needs_you: 1,
+      recovered: 1,
+      by_type: { ramone: 1 },
+      recovered_by_type: { ramone: 1 },
+    });
+    expect(status.reasons).toEqual([
+      "1 failure event(s) in the last 24h (ramone: 1)",
+      "1 earlier problem recovered (ramone: 1)",
+    ]);
+  });
+
+  it("stays red for an open drawer entry even when all recent failures recovered", () => {
+    const events = [
+      { ts: "2026-12-17T09:00:00.000Z", level: "failure", attention: "needs_you", event: "infra_health", signal_class: "infra_health", title: "Infra health degraded" },
+      { ts: "2026-12-17T09:10:00.000Z", level: "success", attention: "informational", event: "infra_health", signal_class: "infra_health", title: "Infra health recovered" },
+    ];
+    const status = computeStatus({ ...base, entries: [{ state: "open" }], events });
+    expect(status.state).toBe("something_wrong");
+    expect(status.recent).toMatchObject({ needs_you: 0, recovered: 1 });
   });
 });
 
